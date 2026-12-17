@@ -190,7 +190,10 @@ if cfg.AutoReconnect then
     end)
     pcall(function()
         TeleportService.TeleportInitFailed:Connect(function()
-            task.delay(4, function() doReconnect("TeleportInitFailed") end)
+            if getgenv().__SLEEP_REC_HOPPING then return end
+            task.delay(4, function()
+                if not getgenv().__SLEEP_REC_HOPPING then doReconnect("TeleportInitFailed") end
+            end)
         end)
     end)
     pcall(function()
@@ -216,6 +219,8 @@ local state = {
     lastStatus = "WAITING",
     beaconOk = false,
     lastTeleportAt = 0,
+    failedJobIds = {},
+    hopping = false,
 }
 
 local function dismissTradeDonePopup()
@@ -320,34 +325,102 @@ local function sendBeacon()
     return ok
 end
 
--- ย้ายไปเซิร์ฟคนน้อยอัตโนมัติเมื่อห้องใกล้เต็ม
-local function hopToLowServer()
+-- ดึงรายชื่อเซิร์ฟเวอร์จาก Cloudflare แคชก่อน (กันติด 429) แล้วค่อย fallback ไป Roblox ตรง
+local function fetchLowServers()
     local reqFn = getReqFn()
-    if not reqFn then return false end
-    local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100"
-    local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
-    if not okReq or type(res) ~= "table" then return false end
-    local okDec, obj = pcall(HttpService.JSONDecode, HttpService, tostring(res.Body or res.body or ""))
-    if not okDec or type(obj) ~= "table" or type(obj.data) ~= "table" then return false end
-
-    local bestId, bestPlaying = nil, 999
-    for _, srv in ipairs(obj.data) do
-        if type(srv) == "table" and srv.id and srv.id ~= game.JobId then
-            local p = tonumber(srv.playing) or 99
-            local m = tonumber(srv.maxPlayers) or 24
-            if p >= 1 and p <= math.max(1, m - 5) and p < bestPlaying then
-                bestPlaying = p
-                bestId = srv.id
+    if not reqFn then return {} end
+    local apiUrl = tostring(cfg.BeaconUrl or ""):gsub("/api/.*$", "/api/servers?placeId=" .. tostring(game.PlaceId))
+    if apiUrl ~= "" then
+        local okW, resW = pcall(reqFn, { Url = apiUrl, Method = "GET" })
+        if okW and type(resW) == "table" then
+            local okJ, objW = pcall(HttpService.JSONDecode, HttpService, tostring(resW.Body or resW.body or ""))
+            if okJ and type(objW) == "table" and type(objW.servers) == "table" and #objW.servers > 0 then
+                return objW.servers
             end
         end
     end
-    if not bestId then return false end
+    local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100"
+    local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
+    if okReq and type(res) == "table" then
+        local okDec, obj = pcall(HttpService.JSONDecode, HttpService, tostring(res.Body or res.body or ""))
+        if okDec and type(obj) == "table" and type(obj.data) == "table" then
+            return obj.data
+        end
+    end
+    return {}
+end
+
+-- ย้ายไปเซิร์ฟคนน้อยอัตโนมัติเมื่อห้องใกล้เต็ม (สุ่มห้องคนน้อยจริง + ลองสูงสุด 5 ห้อง ไม่เด้งกลับห้องเดิม)
+local function hopToLowServer()
+    if state.hopping then return false end
+    state.hopping = true
+    getgenv().__SLEEP_REC_HOPPING = true
+    local now = os.clock()
+    for jid, exp in pairs(state.failedJobIds) do
+        if exp <= now then state.failedJobIds[jid] = nil end
+    end
+
+    local servers = fetchLowServers()
+    local primaryPool, fallbackPool = {}, {}
+    for _, srv in ipairs(servers) do
+        if type(srv) == "table" and srv.id then
+            local sid = tostring(srv.id)
+            if sid ~= game.JobId and not state.failedJobIds[sid] then
+                local p = tonumber(srv.playing) or 99
+                local m = tonumber(srv.maxPlayers) or 24
+                if p >= 2 and p <= math.max(2, m - 6) then
+                    table.insert(primaryPool, sid)
+                elseif p >= 1 and p <= math.max(1, m - 4) then
+                    table.insert(fallbackPool, sid)
+                end
+            end
+        end
+    end
+
+    local pool = (#primaryPool > 0) and primaryPool or fallbackPool
+    if #pool == 0 then
+        state.hopping = false
+        getgenv().__SLEEP_REC_HOPPING = false
+        return false
+    end
+
+    for i = #pool, 2, -1 do
+        local j = math.random(1, i)
+        pool[i], pool[j] = pool[j], pool[i]
+    end
+
     queueReceiverReload()
-    task.wait(0.3)
-    pcall(function()
-        TeleportService:TeleportToPlaceInstance(game.PlaceId, bestId, LocalPlayer)
-    end)
-    return true
+    local maxTries = math.min(5, #pool)
+    for idx = 1, maxTries do
+        local targetId = pool[idx]
+        local failedThis = false
+        local conn = nil
+        conn = TeleportService.TeleportInitFailed:Connect(function()
+            failedThis = true
+        end)
+        local okTp = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer)
+        end)
+        if not okTp then
+            failedThis = true
+        else
+            local t0 = os.clock()
+            while not failedThis and (os.clock() - t0) < 4.5 do
+                task.wait(0.25)
+            end
+        end
+        if conn then pcall(function() conn:Disconnect() end) end
+        if not failedThis then
+            state.hopping = false
+            getgenv().__SLEEP_REC_HOPPING = false
+            return true
+        end
+        state.failedJobIds[targetId] = os.clock() + 300
+        task.wait(0.8)
+    end
+    state.hopping = false
+    getgenv().__SLEEP_REC_HOPPING = false
+    return false
 end
 
 -- ลูปหลัก: ยิง Beacon ทุก 25 วินาที + เช็กเซิร์ฟเต็ม
