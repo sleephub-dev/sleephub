@@ -1,1 +1,11 @@
 
+{
+  "version": "1.0.0",
+  "title": "SleepShop AutoPost v1.0.0",
+  "release_date": "2026-12-28",
+  "mandatory": false,
+  "download_url": "",
+  "changelog": [
+    "เปิดตัว SleepShop AutoPost 3-in-1"
+  ]
+}
