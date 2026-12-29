@@ -1,11 +1,12 @@
-
 {
   "version": "1.0.0",
   "title": "SleepShop AutoPost v1.0.0",
-  "release_date": "2026-12-28",
+  "release_date": "2026-12-30",
   "mandatory": false,
-  "download_url": "",
+  "download_url": "https://github.com/sleephub-dev/sleephub/releases/download/v1.0.0/SleepShop_AutoPost.exe",
   "changelog": [
-    "เปิดตัว SleepShop AutoPost 3-in-1"
+    "เปิดตัว SleepShop AutoPost 3-in-1 (Facebook AutoPost, Discord AutoPost, Facebook Warmer)",
+    "รองรับ Auto Share, Auto Bump & Comment และโหมดเลื่อนฟีดหาโพสต์อัตโนมัติ",
+    "รองรับระบบอัปเดตอัตโนมัติในตัวโปรแกรม"
   ]
 }
